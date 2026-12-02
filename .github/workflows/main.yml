@@ -1,0 +1,102 @@
+name: Build YANK DROP APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout files
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare www folder
+        run: |
+          mkdir -p www
+          if [ -f "index.html" ]; then
+            cp index.html www/index.html
+          fi
+          if [ ! -f "www/index.html" ]; then
+            echo "ERROR: index.html not found!"
+            exit 1
+          fi
+
+      - name: Install Capacitor & Add Android
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Set Landscape & Fullscreen
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+
+          manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          txt = manifest_path.read_text(encoding="utf-8")
+          if "android:screenOrientation" not in txt:
+              txt = txt.replace("<activity", '<activity android:screenOrientation="sensorLandscape"', 1)
+          if "android:usesCleartextTraffic" not in txt:
+              txt = txt.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          manifest_path.write_text(txt, encoding="utf-8")
+
+          for p in pathlib.Path("android/app/src/main/java").rglob("MainActivity.java"):
+              code = p.read_text(encoding="utf-8")
+              code = code.replace(
+                  "import com.getcapacitor.BridgeActivity;",
+                  "import android.os.Bundle;\nimport android.view.View;\nimport android.view.WindowManager;\nimport com.getcapacitor.BridgeActivity;"
+              )
+              override = '''    @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                      WindowManager.LayoutParams lp = getWindow().getAttributes();
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      getWindow().setAttributes(lp);
+                  }
+              }
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      );
+                  }
+              }
+          }'''
+              code = re.sub(r'\}\s*$', override, code)
+              p.write_text(code, encoding="utf-8")
+          PY
+
+      - name: Sync & Build APK
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../YANK_DROP.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YANK_DROP_APK
+          path: YANK_DROP.apk
