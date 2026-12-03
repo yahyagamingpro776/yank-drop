@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,13 +29,9 @@ jobs:
       - name: Prepare www folder
         run: |
           mkdir -p www
-          if [ -f "index.html" ]; then
-            cp index.html www/index.html
-          fi
-          if [ ! -f "www/index.html" ]; then
-            echo "ERROR: index.html not found!"
-            exit 1
-          fi
+          cp index.html www/index.html
+          echo "onlineBtn check:"
+          grep -c 'id="onlineBtn"' www/index.html
 
       - name: Install Capacitor & Add Android
         run: |
@@ -93,10 +92,11 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../YANK_DROP.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../YANK_DROP_v2_ONLINE.apk
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Publish Direct APK Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: YANK_DROP_APK
-          path: YANK_DROP.apk
+          tag_name: v2-online-${{ github.run_number }}
+          name: YANK DROP Online (Build #${{ github.run_number }})
+          files: YANK_DROP_v2_ONLINE.apk
