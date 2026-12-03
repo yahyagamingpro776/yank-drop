@@ -38,10 +38,12 @@ jobs:
           npm install
           npx cap add android
 
-      - name: Set Landscape & Fullscreen
+      - name: Apply App Icon & Landscape Fullscreen
         run: |
+          python3 -m pip install --quiet pillow
           python3 - <<'PY'
-          import pathlib, re
+          import pathlib, re, base64, io
+          from PIL import Image, ImageFilter, ImageDraw
 
           manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
           txt = manifest_path.read_text(encoding="utf-8")
@@ -84,6 +86,47 @@ jobs:
           }'''
               code = re.sub(r'\}\s*$', override, code)
               p.write_text(code, encoding="utf-8")
+
+          icon_im = None
+          if pathlib.Path("icon.png").exists():
+              icon_im = Image.open("icon.png").convert("RGBA")
+          elif pathlib.Path("www/index.html").exists():
+              h = pathlib.Path("www/index.html").read_text(encoding="utf-8")
+              m = re.search(r'id="appFavicon"[^>]*href="data:image/[^;]+;base64,([^"]+)"', h)
+              if m:
+                  icon_im = Image.open(io.BytesIO(base64.b64decode(m.group(1)))).convert("RGBA")
+
+          if icon_im is not None:
+              res = pathlib.Path("android/app/src/main/res")
+              (res / "drawable").mkdir(parents=True, exist_ok=True)
+              (res / "mipmap-anydpi-v26").mkdir(parents=True, exist_ok=True)
+              bg_img = icon_im.resize((432, 432), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(18))
+              bg_img = Image.alpha_composite(bg_img, Image.new("RGBA", (432, 432), (8, 16, 36, 90)))
+              bg_img.convert("RGB").save(res / "drawable" / "yd_icon_bg.png", format="PNG")
+              xml_txt = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@drawable/yd_icon_bg"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n'
+              (res / "mipmap-anydpi-v26" / "ic_launcher.xml").write_text(xml_txt, encoding="utf-8")
+              (res / "mipmap-anydpi-v26" / "ic_launcher_round.xml").write_text(xml_txt, encoding="utf-8")
+              for folder, sz in {"mipmap-mdpi": 48, "mipmap-hdpi": 72, "mipmap-xhdpi": 96, "mipmap-xxhdpi": 144, "mipmap-xxxhdpi": 192}.items():
+                  p_dir = res / folder
+                  p_dir.mkdir(parents=True, exist_ok=True)
+                  for old_f in p_dir.glob("ic_launcher*.webp"):
+                      old_f.unlink()
+                  sq = icon_im.resize((sz, sz), Image.Resampling.LANCZOS)
+                  sq.convert("RGB").save(p_dir / "ic_launcher.png", format="PNG")
+                  rmask = Image.new("L", (sz, sz), 0)
+                  ImageDraw.Draw(rmask).ellipse([0, 0, sz, sz], fill=255)
+                  rnd_im = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+                  rnd_im.paste(sq, (0, 0), rmask)
+                  rnd_im.save(p_dir / "ic_launcher_round.png", format="PNG")
+                  fg_sz = round(sz * 108 / 48)
+                  in_sz = round(fg_sz * 0.74)
+                  fg_im = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+                  art = icon_im.resize((in_sz, in_sz), Image.Resampling.LANCZOS)
+                  amask = Image.new("L", (in_sz, in_sz), 0)
+                  ImageDraw.Draw(amask).rounded_rectangle([0, 0, in_sz, in_sz], radius=max(4, in_sz // 9), fill=255)
+                  off = (fg_sz - in_sz) // 2
+                  fg_im.paste(art, (off, off), amask)
+                  fg_im.save(p_dir / "ic_launcher_foreground.png", format="PNG")
           PY
 
       - name: Sync & Build APK
