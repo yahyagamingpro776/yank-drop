@@ -1114,10 +1114,17 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
     display:grid;place-items:center;cursor:pointer;font-size:10px;flex:0 0 auto}
   .vnBar{width:76px;height:4px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
   .vnBar i{display:block;height:100%;width:0;background:#38bdf8;transition:width .12s linear}
+  #chatFeed .vnPlay{pointer-events:auto;touch-action:manipulation}
 
   /* ---------- Discord-style Level Badge Inline ---------- */
   .lvlBd{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;flex:0 0 auto;line-height:0}
   .lvlBd svg{display:block;flex-shrink:0}
+  .lvlBd.glow1 svg{filter:drop-shadow(0 0 3px var(--badge-glow))}
+  .lvlBd.glow2 svg{filter:drop-shadow(0 0 4px var(--badge-glow)) drop-shadow(0 0 7px var(--badge-glow));animation:badgeShine 3.4s ease-in-out infinite alternate}
+  .lvlBd.glow3 svg{filter:drop-shadow(0 0 5px var(--badge-glow)) drop-shadow(0 0 10px var(--badge-glow));animation:badgeShine 2.5s ease-in-out infinite alternate}
+  @keyframes badgeShine{from{opacity:.86}to{opacity:1;filter:drop-shadow(0 0 5px var(--badge-glow)) drop-shadow(0 0 11px var(--badge-glow)) brightness(1.2)}}
+  .locked .lvlBd svg{animation:none;filter:none}
+  @media (prefers-reduced-motion:reduce){.lvlBd svg{animation:none!important}}
 
   /* ---------- Full Player Profile Modal ---------- */
   #profileModal{position:fixed;inset:0;z-index:57;display:grid;place-items:center;background:rgba(5,8,16,.86);padding:8px}
@@ -1451,6 +1458,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
     </div>
     <div class="chatInpRow">
       <input id="hudChatInput" class="chatInp" type="text" dir="auto" maxlength="90" placeholder="اكتب رسالتك هنا (تظهر فوق شخصيتك وفي الشاشة)..." autocomplete="off">
+      <button class="vnBtn tapbtn" id="hudVoiceNoteBtn" type="button" title="اضغط للتسجيل ثم اضغط للإرسال"><span id="hudVoiceNoteTxt">🎙 صوت</span></button>
       <button class="btn sm gold tapbtn" id="hudChatSend" style="padding:7px 12px">إرسال</button>
       <button class="btn sm tapbtn" id="hudChatClose" style="padding:7px 9px;border-color:rgba(248,113,113,.45);color:#fca5a5">✕</button>
     </div>
@@ -21418,7 +21426,7 @@ function levelBadgeSVG(lvlVal, size = 20) {
   const gid = 'lbg_' + info.lvl + '_' + (++_lbUid);
   const framePath = LEVEL_BADGE_FRAMES[d.frame] || LEVEL_BADGE_FRAMES.hex;
   const iconSvg = LEVEL_BADGE_ICONS[info.lvl - 1] || LEVEL_BADGE_ICONS[0];
-  return '<span class="lvlBd" title="المستوى ' + info.rawLvl + ' · ' + info.name + '">' +
+  return '<span class="lvlBd ' + (info.lvl >= 80 ? 'glow3' : info.lvl >= 60 ? 'glow2' : info.lvl >= 40 ? 'glow1' : '') + '" style="--badge-glow:' + d.c1 + '" title="المستوى ' + info.rawLvl + ' · ' + info.name + '">' +
     '<svg viewBox="0 0 36 36" width="' + size + '" height="' + size + '">' +
       '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">' +
         '<stop offset="0%" stop-color="' + d.hi + '"/>' +
@@ -42555,6 +42563,10 @@ const OnlineChat = {
   _vnTimer: null,
   _vnStart: 0,
   _vnRecording: false,
+  _vnStarting: false,
+  _vnScope: 'lobby',
+  _vnQueue: [],
+  _vnPlaying: null,
   _vnPcmCtx: null,
   _vnPcmNode: null,
   _vnPcmChunks: null,
@@ -42612,8 +42624,9 @@ const OnlineChat = {
     });
     if ($('onlVoiceNoteBtn')) $('onlVoiceNoteBtn').onclick = () => {
       Sfx.ui();
-      this.toggleVoiceNote();
+      this.toggleVoiceNote('lobby');
     };
+    if ($('hudVoiceNoteBtn')) $('hudVoiceNoteBtn').onclick = e => { e.stopPropagation(); this.toggleVoiceNote('match'); };
   },
   toggleBar(force) {
     const bar = $('chatBar');
@@ -42704,25 +42717,24 @@ const OnlineChat = {
     if (ent && ent.char && ent.char.showChat) ent.char.showChat(txt);
   },
   _paintVnBtn() {
-    const btn = $('onlVoiceNoteBtn'), lbl = $('onlVoiceNoteTxt');
-    if (!btn || !lbl) return;
-    btn.classList.toggle('rec', !!this._vnRecording);
-    if (this._vnRecording) {
-      const sec = Math.max(0, Math.floor((Date.now() - this._vnStart) / 1000));
-      lbl.textContent = '0:0' + Math.min(9, sec) + ' ■';
-    } else {
-      lbl.textContent = 'صوت';
+    for (const [btnId, labelId, scope] of [['onlVoiceNoteBtn','onlVoiceNoteTxt','lobby'], ['hudVoiceNoteBtn','hudVoiceNoteTxt','match']]) {
+      const btn = $(btnId), lbl = $(labelId);
+      if (!btn || !lbl) continue;
+      const active = this._vnRecording && this._vnScope === scope;
+      btn.classList.toggle('rec', active);
+      lbl.textContent = active ? '■ إرسال ' + Math.min(8, Math.floor((Date.now() - this._vnStart) / 1000)) + 'ث' : '🎙 صوت';
     }
   },
-  async toggleVoiceNote() {
-    if (this._vnRecording) {
-      this.stopVoiceNote(false);
+  async toggleVoiceNote(scope = 'lobby') {
+    if (this._vnStarting) return;
+    if (this._vnRecording) { this.stopVoiceNote(false); return; }
+    const activeMatch = Game.state === 'match' || Game.state === 'drop' || Game.state === 'warmup';
+    if (!MP || !MP.room || !MP.connected || (scope === 'match' && (!Game.online || !activeMatch))) {
+      toast(svgIcon('alert') + ' الرسائل الصوتية متاحة في غرفة أو مباراة أونلاين');
       return;
     }
-    if (!MP || !MP.room || !MP.connected) {
-      toast(svgIcon('alert') + ' ادخل غرفة أولاً لإرسال رسالة صوتية');
-      return;
-    }
+    this._vnStarting = true;
+    const room = MP.room, matchId = scope === 'match' ? MP.matchId : '';
     try {
       if (typeof Sfx !== 'undefined' && Sfx.unlockAudio) Sfx.unlockAudio();
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -42730,6 +42742,8 @@ const OnlineChat = {
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (!MP.connected || MP.room !== room || (scope === 'match' && (!Game.online || MP.matchId !== matchId || !['match','drop','warmup'].includes(Game.state)))) { stream.getTracks().forEach(t => t.stop()); return; }
+      this._vnScope = scope; this._vnRoom = room; this._vnMatchId = matchId;
       this._vnStream = stream;
       this._vnRecording = true;
       this._vnStart = Date.now();
@@ -42763,13 +42777,13 @@ const OnlineChat = {
           const rd = new FileReader();
           rd.onload = () => {
             const dataUrl = String(rd.result || '');
-            if (!dataUrl || !MP || !MP.room || !MP.connected) return;
+            if (!dataUrl || !MP || !MP.connected || MP.room !== room || (scope === 'match' && (!Game.online || MP.matchId !== matchId || !['match','drop','warmup'].includes(Game.state)))) return;
             const payload = {
               id: MP.id,
               name: save.name || 'Player',
               lvl: save.lvl || 1,
               room: MP.room,
-              scope: 'lobby',
+              scope, matchId,
               dur,
               data: dataUrl,
               ts: Date.now()
@@ -42800,7 +42814,7 @@ const OnlineChat = {
     } catch (e) {
       this._cleanupVnStream();
       toast(svgIcon('alert') + ' يرجى السماح بصلاحية الميكروفون للتسجيل');
-    }
+    } finally { this._vnStarting = false; }
   },
   _cleanupVnStream() {
     clearInterval(this._vnTimer);
@@ -42854,10 +42868,10 @@ const OnlineChat = {
       const dur = Math.max(1, Math.min(8, Math.round((Date.now() - this._vnStart) / 1000)));
       try { this._vnPcmNode.src.disconnect(); this._vnPcmNode.proc.disconnect(); this._vnPcmNode.muteGain.disconnect(); } catch (e) {}
       this._cleanupVnStream();
-      if (!cancel && chunks.length && MP && MP.room && MP.connected) {
+      if (!cancel && chunks.length && MP && MP.connected && MP.room === this._vnRoom && (this._vnScope !== 'match' || (Game.online && MP.matchId === this._vnMatchId && ['match','drop','warmup'].includes(Game.state)))) {
         const dataUrl = this._encodeWavBase64(chunks, rate);
         if (dataUrl.length <= 130000) {
-          const payload = { id: MP.id, name: save.name || 'Player', lvl: save.lvl || 1, room: MP.room, scope: 'lobby', dur, data: dataUrl, ts: Date.now() };
+          const payload = { id: MP.id, name: save.name || 'Player', lvl: save.lvl || 1, room: MP.room, scope: this._vnScope, matchId: this._vnMatchId, dur, data: dataUrl, ts: Date.now() };
           MP.send('p_vmsg', payload);
           this.receiveVoiceNote(payload);
         }
@@ -42867,57 +42881,63 @@ const OnlineChat = {
     this._cleanupVnStream();
   },
   receiveVoiceNote(d) {
-    if (!d || !d.data || d.scope !== 'lobby') return;
-    if (MP && MP.room && d.room && d.room !== MP.room) return;
-    const lFeed = $('onlLobbyChatFeed');
-    if (!lFeed) return;
-    if (lFeed.children.length === 1 && lFeed.firstChild.textContent.includes('يمكنكم الدردشة')) lFeed.innerHTML = '';
-    const isMe = !!(MP && d.id === MP.id);
+    if (!d || typeof d.data !== 'string' || d.data.length > 130000 || !/^data:audio\/(webm|mp4|ogg|wav|mpeg)[;,]/i.test(d.data)) return;
+    const scope = d.scope || 'lobby';
+    if ((scope !== 'lobby' && scope !== 'match') || !MP || !MP.room || d.room !== MP.room) return;
+    const isMe = d.id === MP.id;
+    if (scope === 'match') {
+      if (!Game.online || !['match','drop','warmup'].includes(Game.state) || (MP.matchId && d.matchId !== MP.matchId)) return;
+      if (!isMe && !MP.remotes.has(d.id) && !(Array.isArray(MP.roster) && MP.roster.some(r => r.id === d.id))) return;
+    }
+    const feed = $(scope === 'match' ? 'chatFeed' : 'onlLobbyChatFeed');
+    if (!feed) return;
+    if (scope === 'lobby' && feed.children.length === 1 && feed.firstChild.textContent.includes('يمكنكم الدردشة')) feed.innerHTML = '';
     const name = String(d.name || 'Player').slice(0, 16);
-    const lvl = Number(d.lvl || (isMe ? save.lvl : 1)) || 1;
-    const badgeHtml = typeof levelBadgeSVG === 'function' ? levelBadgeSVG(lvl, 16) : '';
-    const dur = Math.max(1, Math.min(12, Number(d.dur || 2)));
+    const badge = levelBadgeSVG(Number(d.lvl) || 1, 16);
+    const dur = Math.max(1, Math.min(12, Number(d.dur) || 2));
     const row = document.createElement('div');
-    row.className = 'onlLobbyMsg';
-    row.style.display = 'flex';
-    row.style.alignItems = 'center';
-    row.style.gap = '6px';
-    row.style.flexWrap = 'wrap';
-    row.innerHTML = badgeHtml +
-      '<b style="color:' + (isMe ? '#fbbf24' : '#38bdf8') + '">' + escHtml(name) + ':</b>' +
-      '<span class="vnBubble">' +
-        '<button class="vnPlay" type="button">▶</button>' +
-        '<span class="vnBar"><i></i></span>' +
-        '<span>0:0' + dur + '</span>' +
-      '</span>';
-    const playBtn = row.querySelector('.vnPlay');
-    const barFill = row.querySelector('.vnBar i');
-    let audio = null;
-    playBtn.onclick = () => {
-      try {
-        if (!audio) {
-          audio = new Audio(d.data);
-          audio.onended = () => { playBtn.textContent = '▶'; barFill.style.width = '0%'; };
-          audio.ontimeupdate = () => {
-            if (audio.duration && isFinite(audio.duration)) {
-              barFill.style.width = Math.min(100, (audio.currentTime / audio.duration) * 100) + '%';
-            }
-          };
-        }
-        if (audio.paused) {
-          playBtn.textContent = '⏸';
-          audio.play().catch(() => { playBtn.textContent = '▶'; });
-        } else {
-          audio.pause();
-          playBtn.textContent = '▶';
-        }
-      } catch (e) {}
+    row.className = scope === 'match' ? 'chatMsg ' + (isMe ? 'me' : 'ally') : 'onlLobbyMsg';
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+    row.innerHTML = badge + '<b style="color:' + (isMe ? '#fbbf24' : '#38bdf8') + '">' + escHtml(name) + ':</b>' +
+      '<span class="vnBubble"><button class="vnPlay" type="button" title="تشغيل الرسالة">▶</button><span class="vnBar"><i></i></span><span>0:' + String(dur).padStart(2,'0') + '</span></span>';
+    const btn = row.querySelector('.vnPlay'), fill = row.querySelector('.vnBar i');
+    const audio = new Audio(d.data);
+    const item = {audio, btn, fill};
+    audio.ontimeupdate = () => { if (audio.duration && isFinite(audio.duration)) fill.style.width = Math.min(100, audio.currentTime / audio.duration * 100) + '%'; };
+    audio.onended = () => { btn.textContent = '▶'; fill.style.width = '0%'; if (this._vnPlaying === item) { this._vnPlaying = null; this._playNextVoice(); } };
+    audio.onerror = () => { btn.textContent = '▶'; if (this._vnPlaying === item) { this._vnPlaying = null; this._playNextVoice(); } };
+    btn.onclick = () => {
+      if (!audio.paused) { audio.pause(); btn.textContent = '▶'; if (this._vnPlaying === item) { this._vnPlaying = null; this._playNextVoice(); } return; }
+      if (this._vnPlaying && this._vnPlaying !== item) { this._vnPlaying.audio.pause(); this._vnPlaying.btn.textContent = '▶'; }
+      this._vnQueue = this._vnQueue.filter(x => x !== item);
+      this._vnPlaying = item; btn.textContent = '⏸';
+      audio.play().catch(() => { btn.textContent = '▶'; if (this._vnPlaying === item) this._vnPlaying = null; });
     };
-    lFeed.appendChild(row);
-    while (lFeed.children.length > 40) lFeed.removeChild(lFeed.firstChild);
-    lFeed.scrollTop = lFeed.scrollHeight;
+    feed.appendChild(row);
+    while (feed.children.length > (scope === 'match' ? 8 : 40)) feed.removeChild(feed.firstChild);
+    feed.scrollTop = feed.scrollHeight;
+    if (scope === 'match') this._timers.push(setTimeout(() => { if (row.parentNode) row.remove(); }, 30000));
+    if (!isMe && (typeof VoiceChat === 'undefined' || (VoiceChat.spkOn && !VoiceChat.mutedPeers.has(d.id)))) {
+      this._vnQueue.push(item); this._playNextVoice();
+    }
+  },
+  _playNextVoice() {
+    if (this._vnPlaying || !this._vnQueue.length) return;
+    const item = this._vnQueue.shift(); this._vnPlaying = item; item.btn.textContent = '⏸';
+    item.audio.play().catch(() => {
+      item.btn.textContent = '▶';
+      if (this._vnPlaying === item) this._vnPlaying = null;
+      toast('اضغط ▶ لتشغيل الرسالة الصوتية إذا منع الجهاز التشغيل التلقائي');
+      this._playNextVoice();
+    });
+  },
+  _clearVoicePlayback() {
+    this._vnQueue.length = 0;
+    if (this._vnPlaying) { this._vnPlaying.audio.pause(); this._vnPlaying.btn.textContent = '▶'; this._vnPlaying = null; }
   },
   clearMatchFeed() {
+    this.stopVoiceNote(true);
+    this._clearVoicePlayback();
     for (const tm of this._timers) clearTimeout(tm);
     this._timers.length = 0;
     if ($('chatFeed')) $('chatFeed').innerHTML = '';
@@ -47986,5 +48006,5 @@ if (document.readyState === 'complete') boot();
 </script>
 <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a638328649e0a49d',t:'MTc5NjE5MjEyOQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a638328649e0a49d',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a656e28db88fdab4',t:'MTc5NjUxMzkxMQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a656e28db88fdab4',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</body>
 </html>
